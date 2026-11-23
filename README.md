@@ -65,4 +65,4 @@ sudo escalation — that lights up the example Sigma rules in `reglas_sigma/` an
 
 Licensed under the **Apache License 2.0** — see [`LICENSE`](LICENSE) and `NOTICE`.
 
-© 2026 Gregorio Moreno (**gmzpt**)
+© 2026 (**gmzpt**)
