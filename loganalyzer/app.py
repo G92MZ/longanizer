@@ -1299,7 +1299,7 @@ INDEX_HTML = r"""<!doctype html>
  .dbar:hover .dbk{color:var(--accent)}
  .dbk{font-family:var(--mono);flex:0 0 44%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .dbtrack{flex:1;background:var(--bg);border-radius:4px;height:16px;overflow:hidden;border:1px solid var(--border)}
- .dbfill{height:100%;background:var(--accent);opacity:.85}
+ .dbfill{display:block;height:100%;background:var(--accent);opacity:.85}
  .dbn{font-family:var(--mono);color:var(--muted);min-width:42px;text-align:right}
  .dtag{font-size:9px;font-family:var(--mono);border:1px solid var(--border);border-radius:4px;padding:0 5px;color:var(--muted);margin-left:5px}
  .dtag.ext{color:#ff7b72;border-color:#f85149}
