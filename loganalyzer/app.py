@@ -40,6 +40,7 @@ from .ingest import (ingest_file, ingest_path, iter_ingest_path, count_files,
 from . import ai as ai_mod
 from . import gtfobins as gtfo_mod
 from . import geoip as geo_mod
+from . import tor as tor_mod
 from . import report as report_mod
 
 # pySigma es opcional: si no está, la pestaña Sigma se desactiva sin romper nada.
@@ -129,10 +130,11 @@ app = FastAPI(title="Longanizer", version="1.0")
 
 @app.on_event("startup")
 def _geoip_autorefresh():
-    """Al arrancar, actualiza GeoIP en segundo plano solo si falta o está
-    caducada (>30 días). No bloquea el arranque y es silenciosa sin red."""
+    """Al arrancar, actualiza en segundo plano GeoIP (si falta o tiene >30 días)
+    y la lista de nodos de salida de Tor (>24 h). No bloquea el arranque y es silenciosa sin red."""
     try:
         geo_mod.auto_refresh_async(30)
+        tor_mod.auto_refresh_async(24)
     except Exception:  # noqa: BLE001
         pass
 
@@ -338,8 +340,9 @@ def query(req: QueryReq):
 
 
 def _geo_enrich(result: dict, ip_fields=("src_ip",)) -> dict:
-    """Añade dos columnas calculadas a {columns, rows}: 'asn' (p.ej. AS3352) y
-    'org' (nombre de la organización/ISP), resueltas por GeoIP a partir de la
+    """Añade tres columnas calculadas a {columns, rows}: 'asn' (p.ej. AS3352),
+    'org' (nombre de la organización/ISP) y 'tor' (nodo de salida, mirando todas
+    las IPs de la fila). asn/org se resuelven por GeoIP a partir de la
     primera IP no vacía de la fila. Vacías si no hay base ASN o la IP es
     privada. Solo afecta a las filas de la página (barato)."""
     cols = result.get("columns")
@@ -370,9 +373,16 @@ def _geo_enrich(result: dict, ip_fields=("src_ip",)) -> dict:
                 except Exception:  # noqa: BLE001
                     asn = org = None
                 cache[ip] = (asn, org)
-        out.append(list(r) + [asn, org])
+        tor = None
+        for ix in idxs:
+            t = tor_mod.label(tor_mod.lookup(str(r[ix]))) if r[ix] else None
+            if t:
+                # con varias IPs por fila, dice cuál es la de Tor
+                t = f"{cols[ix]} {t}" if len(idxs) > 1 else t
+                tor = f"{tor}; {t}" if tor else t
+        out.append(list(r) + [asn, org, tor])
     result = dict(result)
-    result["columns"] = list(cols) + ["asn", "org"]
+    result["columns"] = list(cols) + ["asn", "org", "tor"]
     result["rows"] = out
     return result
 
@@ -439,6 +449,8 @@ def _ioc_geo(results: list) -> list:
                     r["asn"] = "AS" + str(g["asn"])
                 if g.get("org"):
                     r["org"] = g["org"]
+                if g.get("tor"):
+                    r["tor"] = g["tor"]
             except Exception:  # noqa: BLE001
                 pass
     return results
@@ -860,6 +872,17 @@ def gtfobins_samples_ep(bin: str, limit: int = 100000):
 # ---------------------------------------------------------------------------
 # Resumen / Dashboard  (+ GeoIP de las top IPs)
 # ---------------------------------------------------------------------------
+def _tor_ips(limit: int = 50) -> list:
+    """Todas las IPs del caso que están en la lista de Tor, de más a menos
+    eventos, aunque no estén entre las más vistas."""
+    out = []
+    for ip, n in STORE.ip_counts():
+        g = geo_mod.lookup(ip)
+        if g["tor"]:
+            out.append({**g, "k": ip, "n": n})
+    return sorted(out, key=lambda x: (-x["n"], x["k"]))[:limit]
+
+
 @app.get("/dashboard")
 def dashboard_ep():
     d = STORE.dashboard()
@@ -871,6 +894,7 @@ def dashboard_ep():
         row["country_code"] = g["country_code"]
         row["asn"] = g["asn"]
         row["org"] = g["org"]
+        row["tor"] = g["tor"]
     # Top ISP y Top países: agrupa el recuento por evento de TODAS las IPs
     from collections import Counter
     isp: Counter = Counter()
@@ -885,6 +909,7 @@ def dashboard_ep():
         country[g["country"] or "(desconocido)"] += n
     d["top_isp"] = [{"k": k, "n": v} for k, v in isp.most_common(10)]
     d["top_country"] = [{"k": k, "n": v} for k, v in country.most_common(10)]
+    d["tor_ips"] = _tor_ips()
     d["geoip"] = geo_mod.status()
     return d
 
@@ -897,6 +922,8 @@ def report_ep(download: int = 0):
         g = geo_mod.lookup(row["k"])
         row["private"] = g["private"]; row["country"] = g["country"]
         row["country_code"] = g["country_code"]; row["asn"] = g["asn"]; row["org"] = g["org"]
+        row["tor"] = g["tor"]
+    d["tor_ips"] = _tor_ips()
     sigma_res = None
     if SIGMA_AVAILABLE and SIGMA_RULES:
         try:
@@ -963,12 +990,12 @@ def marks_delete_ep(req: MarkDeleteReq):
 @app.post("/geoip/refresh")
 def geoip_refresh_ep():
     try:
-        return geo_mod.refresh()
+        return geo_mod.refresh_all()
     except Exception as e:  # noqa: BLE001
         raise HTTPException(
             status_code=500,
-            detail=("Could not download the GeoIP base (DB-IP Lite): "
-                    f"{str(e)[:200]}. Internal/external IP tagging works "
+            detail=("Could not download the GeoIP base or the Tor exit list: "
+                    f"{str(e)[:400]}. Internal/external IP tagging works "
                     "regardless, with no base."))
 
 
@@ -1276,6 +1303,7 @@ INDEX_HTML = r"""<!doctype html>
  .dbn{font-family:var(--mono);color:var(--muted);min-width:42px;text-align:right}
  .dtag{font-size:9px;font-family:var(--mono);border:1px solid var(--border);border-radius:4px;padding:0 5px;color:var(--muted);margin-left:5px}
  .dtag.ext{color:#ff7b72;border-color:#f85149}
+ .dtag.tor{color:#d2a8ff;border-color:#a371f7}
  .dtag.int{color:#56d364;border-color:#3fb950}
  .dhist{display:flex;align-items:flex-end;gap:2px;height:96px;margin-top:8px;border-bottom:1px solid var(--border);padding-bottom:1px}
  .dhcol{flex:1;background:var(--accent);opacity:.8;min-width:2px;border-radius:2px 2px 0 0}
@@ -1504,7 +1532,7 @@ INDEX_HTML = r"""<!doctype html>
    <button class="bigbtn" onclick="loadDash()">Refresh overview</button>
    <button class="sec" onclick="window.open('/report','_blank')">HTML report</button>
    <button class="sec" onclick="window.location='/report?download=1'">Download report</button>
-   <button class="sec" onclick="geoRefresh()" id="geo_btn">Update GeoIP database</button>
+   <button class="sec" onclick="geoRefresh()" id="geo_btn">Update GeoIP and Tor list</button>
    <span id="geo_msg" class="muted"></span>
   </div>
   <div id="dash_out"><p class="muted">Click &laquo;Refresh overview&raquo;.</p></div>
@@ -1880,7 +1908,7 @@ LIMIT 50;</textarea>
     <li><b>Go to #</b>: type an event number and it opens its context directly (handy to return to a specific hit).</li>
     <li>Results come in a <b>table with every parsed column</b> (including the source file); if they don't fit, the table scrolls horizontally. Click a row to see its context above. The <b>&#10697;</b> button on every row — and in the context header — copies the <b>full event</b> (raw line / JSON) to the clipboard.</li>
     <li>Only <b>visible columns</b> are rendered and long cells are truncated (full value on hover), so the table stays fast with many events. <b>&#8615; CSV</b> exports the loaded rows.</li>
-    <li>Two extra columns — <b>ASN</b> (e.g. <code>AS3352</code>) and <b>Org/ISP</b> — are filled from the first IP in each row via GeoIP. They need the <b>ASN database</b> downloaded (Overview → <b>Update GeoIP database</b>) and only apply to public IPs; private/internal rows stay empty. Hide or reorder them in the <b>Columns</b> panel like any other.</li>
+    <li>Two extra columns — <b>ASN</b> (e.g. <code>AS3352</code>) and <b>Org/ISP</b> — are filled from the first IP in each row via GeoIP. They need the <b>ASN database</b> downloaded (Overview → <b>Update GeoIP and Tor list</b>) and only apply to public IPs; private/internal rows stay empty. Hide or reorder them in the <b>Columns</b> panel like any other.</li>
     <li>The <b>events per page</b> field sets how many load at once and how many each «Load more» brings (default 500).</li>
     <li>The <b>Time range</b> (From / To, UTC) applies to <i>both</i> search and the full timeline.</li>
     <li><b>Sorting</b>: click a column <b>header</b> (asc/desc; the ▲/▼ arrow shows the order). The server sorts the whole set, not just the page.</li>
@@ -1938,7 +1966,8 @@ LIMIT 50;</textarea>
    <h3>Overview (Dashboard)</h3>
    <ul>
     <li>Counters, time range, events per hour and <i>tops</i> of IPs, users, binaries and programs. Each row jumps to the Explorer already filtered.</li>
-    <li><b>GeoIP</b>: IPs are always tagged <b>internal</b>/<b>external</b> (no database needed). With <b>Update GeoIP database</b> the free <b>DB-IP Lite</b> bases are downloaded and then country, ASN and Org/ISP are shown (offline once downloaded). On startup the app <b>auto-updates GeoIP in the background</b> only if the base is missing or older than 30 days — silent if there's no network. Top source IPs here show <b>ASN · Org/ISP</b> inline.</li>
+    <li><b>GeoIP</b>: IPs are always tagged <b>internal</b>/<b>external</b> (no database needed). With <b>Update GeoIP and Tor list</b> the free <b>DB-IP Lite</b> bases are downloaded and then country, ASN and Org/ISP are shown (offline once downloaded). On startup the app <b>auto-updates GeoIP in the background</b> only if the base is missing or older than 30 days — silent if there's no network. Top source IPs here show <b>ASN · Org/ISP</b> inline.</li>
+    <li><b>Tor</b>: public IPs found in the Tor Project's <b>exit list</b> get a <b>Tor</b> tag here, in the IOC tabs and in the Explorer's <b>Tor</b> column, with the dates they were seen in the list. The same button updates it, and so does the startup if it is older than 24 hours. The list is current, not from the date of the log: a tag is a hint, and <b>no tag does not rule Tor out</b>.</li>
    </ul>
 
    <h3>Marks (triage)</h3>
@@ -2392,8 +2421,8 @@ function secFail(title,key,cls,list){
 }
 
 /* Columnas mostradas en las tablas de resultados/timeline/contexto */
-const BASECOLS=['seq','ts','source','host','program','pid','severity','user','src_ip','asn','org','src_port','method','path','status','bytes','exe','event','message','referer','user_agent','extra','src_file'];
-const LABELS={seq:'#',src_file:'file',user_agent:'user-agent',asn:'ASN',org:'Org/ISP'};
+const BASECOLS=['seq','ts','source','host','program','pid','severity','user','src_ip','asn','org','tor','src_port','method','path','status','bytes','exe','event','message','referer','user_agent','extra','src_file'];
+const LABELS={seq:'#',src_file:'file',user_agent:'user-agent',asn:'ASN',org:'Org/ISP',tor:'Tor'};
 function pageSize(){ const n=parseInt(document.getElementById('pagesize').value,10); return (Number.isInteger(n)&&n>0)?n:500; }
 /* ---- columnas: orden + mostrar/ocultar (persistido en localStorage) ----
    Cada columna es un campo base (p.ej. 'status') o una clave dinámica de
@@ -2644,7 +2673,7 @@ async function loadIocx(){
    for(const it of g.items){
     let tag='';
     if(it.klass){ const cls=(it.klass==='external'?'ioctag-ext':(it.klass==='internal'?'ioctag-int':'ioctag-doc'));
-      tag='<span class="ioctag '+cls+'">'+esc(it.klass)+'</span>'+(it.asn?(' <span class="muted">'+esc(it.asn)+(it.org?(' \u00b7 '+esc(it.org)):'')+(it.country?(' \u00b7 '+esc(it.country)):'')+'</span>'):''); }
+      tag='<span class="ioctag '+cls+'">'+esc(it.klass)+'</span>'+(it.asn?(' <span class="muted">'+esc(it.asn)+(it.org?(' \u00b7 '+esc(it.org)):'')+(it.country?(' \u00b7 '+esc(it.country)):'')+'</span>'):'')+torTag(it.tor); }
     const safeVal=it.value.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
     h+='<tr class="hitrow" data-iocval="'+esc(it.value).toLowerCase()+'">'
       +'<td class="acts"><button class="copybtn" title="copy value" onclick="event.stopPropagation();copyText(\''+safeVal+'\')">&#10697;</button></td>'
@@ -2703,9 +2732,9 @@ function iocxOpen(ev,type){ if(ev)ev.preventDefault(); const c=document.getEleme
 function iocxExport(fmt){
  if(!IOCX) return;
  if(fmt==='json'){ dlBlob('iocs.json', JSON.stringify(IOCX,null,2), 'application/json'); return; }
- let rows=[['type','value','events','class','asn','org','country','first_event_id','first_ts']];
+ let rows=[['type','value','events','class','asn','org','country','first_event_id','first_ts','tor_first_seen','tor_last_seen']];
  for(const g of IOCX.groups) for(const it of g.items)
-   rows.push([g.type,it.value,it.count,it.klass||'',it.asn||'',it.org||'',it.country||'',it.id,it.ts||'']);
+   rows.push([g.type,it.value,it.count,it.klass||'',it.asn||'',it.org||'',it.country||'',it.id,it.ts||'',(it.tor||{}).first_seen||'',(it.tor||{}).last_seen||'']);
  const csv=rows.map(r=>r.map(c=>{c=String(c==null?'':c); return /[",\n]/.test(c)?('"'+c.replace(/"/g,'""')+'"'):c;}).join(',')).join('\n');
  dlBlob('iocs.csv', csv, 'text/csv');
 }
@@ -2729,6 +2758,7 @@ async function runIoc(){
    let iogeo='';
    if(r.private===true) iogeo=' <span class="dtag int">internal</span>';
    else if(r.asn||r.org) iogeo=' <span class="dtag ext">'+[r.asn,r.org].filter(Boolean).map(esc).join(' · ')+'</span>';
+   iogeo+=torTag(r.tor);
    h+='<div class="iocard '+cls+'"><div class="iohead">'+esc(r.ioc)+' — <b>'+r.count+'</b> event(s)'+iogeo+'</div>';
    if(r.hits.length){
     h+='<div class="wrap"><table><thead><tr><th class="acts"></th><th>ts</th><th>source</th><th>program</th><th>host</th><th>user</th><th>detail</th></tr></thead><tbody>';
@@ -2754,7 +2784,7 @@ function rowTrs(j){
 }
 /* ---------- filtrar desde una celda: ⊕ / ⊖ al pasar el ratón, o Ctrl/⌘-clic
    (con Shift = excluir). Añade campo=valor (o -campo=valor) a la consulta. */
-const NOFILTER=new Set(['seq','asn','org','extra']);
+const NOFILTER=new Set(['seq','asn','org','tor','extra']);
 let ROWMAP={}, ROWIDX=null, CF_TD=null;
 function fAttr(c,html){ return NOFILTER.has(c) ? html : html.replace('<td','<td data-f="'+esc(c)+'"'); }
 function fltToken(field,v,inc){
@@ -3424,6 +3454,14 @@ function gtfoShowBin(n){
 /* ================= Resumen / Dashboard ================= */
 let DASH_LOADED=false;
 function goExplore(q){ switchTab('explorer'); const el=document.getElementById('q'); if(el){ el.value=q; } doSearch(); }
+/* Etiqueta Tor. Es un indicio: la lista es de su fecha, no de la del evento.
+   Si la IP no está en la lista no se dice nada (no descarta Tor). */
+function torTag(t){
+ if(!t) return '';
+ const tip=(t.current?'In the Tor exit list of '+t.last_seen:'No longer in the Tor exit list; last seen there on '+t.last_seen)
+   +' (first seen by this app: '+t.first_seen+'). A hint, not proof for the date of the event.';
+ return ' <span class="dtag tor" title="'+esc(tip)+'">Tor</span>';
+}
 function dBars(list, kind, clickable){
  if(clickable===undefined) clickable=true;
  if(!list||!list.length) return '<p class="muted">—</p>';
@@ -3437,7 +3475,7 @@ function dBars(list, kind, clickable){
    else if(x.private===false){
     const orgShort=x.org?(x.org.length>26?x.org.slice(0,26)+'…':x.org):null;
     const geo=[x.country_code, x.asn?('AS'+x.asn):null, orgShort].filter(Boolean).join(' · ');
-    tags=' <span class="dtag ext">external'+(geo?' '+esc(geo):'')+'</span>';
+    tags=' <span class="dtag ext">external'+(geo?' '+esc(geo):'')+'</span>'+torTag(x.tor);
     if(x.org) title='ISP: '+x.org+(clickable?' · open in Explorer':'');
    }
   }
@@ -3485,13 +3523,15 @@ async function loadDash(){
   h+='<div class="dcols">'
    +'<div class="dcard"><h3>Events by source</h3>'+dBars(j.by_source)+'</div>'
    +'<div class="dcard"><h3>Severity</h3>'+dBars(j.severity)+'</div></div>';
+  if((j.tor_ips||[]).length) h+='<div class="dcols"><div class="dcard"><h3>Tor exit nodes</h3>'+dBars(j.tor_ips,'ip')+'</div></div>';
   out.innerHTML=h;
   // estado geoip en el mensaje
   const g=j.geoip||{};
   const gm=document.getElementById('geo_msg');
   if(gm){ gm.textContent = (g.country||g.asn)
-    ? ('GeoIP: country '+(g.country||'—')+', ASN '+(g.asn||'—')+' (DB-IP Lite)')
-    : 'GeoIP without a base: internal/external only. Click «Update GeoIP database» for country/ASN.'; }
+    ? ('GeoIP: country '+(g.country||'—')+', ASN '+(g.asn||'—')+' (DB-IP Lite).')
+    : 'GeoIP without a base: internal/external only. Click «Update GeoIP and Tor list» for country/ASN.';
+   gm.textContent+=torStatus(g.tor); }
  }catch(e){ out.innerHTML='<span class="err">'+esc(e)+'</span>'; }
 }
 async function showIpDetail(ip){
@@ -3503,13 +3543,15 @@ async function showIpDetail(ip){
   if(!r.ok){ box.innerHTML='<div class="dcard"><span class="err">'+esc(j.detail||'error')+'</span></div>'; return; }
   const g=j.geo||{};
   const loc = g.private ? '<span class="dtag int">internal</span>'
-    : ('<span class="dtag ext">external</span> '+[g.country, g.asn?('AS'+g.asn):null, g.org].filter(Boolean).map(esc).join(' · '));
+    : ('<span class="dtag ext">external</span> '+[g.country, g.asn?('AS'+g.asn):null, g.org].filter(Boolean).map(esc).join(' · ')+torTag(g.tor));
   const q=ip.replace(/'/g,"\\'");
   let h='<div class="dcard ipcard"><div class="iphead"><span class="ipname">'+esc(ip)+'</span> '+loc
     +'<button class="sec" style="margin-left:auto" onclick="goExplore(\''+esc(q)+'\')">Open in Explorer</button>'
     +'<button class="xs" onclick="document.getElementById(\'ip_detail\').innerHTML=\'\'">close</button></div>';
   h+='<div class="ipstats"><span><b>'+j.total+'</b> events</span><span><b>'+j.fails+'</b> auth failures</span>'
     +'<span>first seen: '+esc(j.ts_min||'—')+'</span><span>last seen: '+esc(j.ts_max||'—')+'</span></div>';
+  if(g.tor) h+='<p class="muted">Tor exit node: in the downloaded lists '+(g.tor.first_seen===g.tor.last_seen?'of ':'from '+esc(g.tor.first_seen)+' to ')+esc(g.tor.last_seen)
+    +'. To confirm it for the date of an event, look the IP up in <a href="https://metrics.torproject.org/exonerator.html" target="_blank" rel="noopener noreferrer">ExoneraTor</a>.</p>';
   h+='<div class="iprow"><div><div class="sgcolh">By source</div>'
     +(j.by_source.map(s=>'<span class="dtag">'+esc(s.k)+' ×'+s.n+'</span>').join(' ')||'—')+'</div>'
     +'<div><div class="sgcolh">Users seen</div>'
@@ -3525,20 +3567,24 @@ async function showIpDetail(ip){
   box.scrollIntoView({behavior:'smooth',block:'nearest'});
  }catch(e){ box.innerHTML='<div class="dcard"><span class="err">'+esc(e)+'</span></div>'; }
 }
+function torStatus(t){ return (t&&t.updated)?(' Tor exit list: '+t.updated+' ('+t.current+' nodes).'):' No Tor exit list yet.'; }
 async function geoStatus(){
  try{ const r=await fetch('/geoip/status'); const g=await r.json();
   const gm=document.getElementById('geo_msg'); if(!gm)return;
   if(g.country||g.asn) gm.textContent='GeoIP: DB-IP Lite base loaded (country '+(g.country||'—')+', ASN '+(g.asn||'—')+').';
   else if(!g.maxminddb) gm.textContent='GeoIP: maxminddb library missing; internal/external only.';
-  else gm.textContent='GeoIP without a base: internal/external only. Click «Update GeoIP database» for country/ASN.';
+  else gm.textContent='GeoIP without a base: internal/external only. Click «Update GeoIP and Tor list» for country/ASN.';
+  gm.textContent+=torStatus(g.tor);
  }catch(e){}
 }
 async function geoRefresh(){
  const gm=document.getElementById('geo_msg'); const btn=document.getElementById('geo_btn');
- gm.textContent='downloading DB-IP Lite bases (may take a while)…'; btn.disabled=true;
+ gm.textContent='downloading DB-IP Lite bases and the Tor exit list (may take a while)…'; btn.disabled=true;
  try{ const r=await fetch('/geoip/refresh',{method:'POST'}); const g=await r.json();
   if(!r.ok){ gm.innerHTML='<span class="err">'+esc(g.detail||'error')+'</span>'; }
-  else { gm.textContent='✓ GeoIP updated (country '+(g.country||'?')+', ASN '+(g.asn||'?')+').'; DASH_LOADED=false; loadDash(); }
+  else { DASH_LOADED=false; await loadDash();
+   if((g.errors||[]).length) gm.innerHTML='<span class="err">Partly updated. '+esc(g.errors.join('; '))+'</span>';
+   else gm.textContent='✓ Updated: GeoIP (country '+(g.country||'?')+', ASN '+(g.asn||'?')+').'+torStatus(g.tor); }
  }catch(e){ gm.innerHTML='<span class="err">'+esc(e)+'</span>'; }
  btn.disabled=false;
 }

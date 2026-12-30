@@ -31,7 +31,8 @@ hashes, file paths, binaries, users and domains**, and sweep every loaded log at
 - Each IOC gets its **hit count** and a **sample** match. The match covers the relevant columns
   (`src_ip`, `exe`, `path`, `user`…) **and** the raw line, so an indicator is found wherever it
   appears.
-- IP indicators are tagged **internal** or with their **ASN · Org/ISP**.
+- IP indicators are tagged **internal** or with their **ASN · Org/ISP**, plus **Tor** if they are in the
+  [Tor exit list](overview.md#tor-exit-nodes).
 - Hit rows carry the usual **⧉ copy** and **＋ add to review** buttons, and **↧ CSV** exports the
   summary.
 

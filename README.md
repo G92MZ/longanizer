@@ -45,7 +45,7 @@ your cases and GeoIP data. Options, loading, time zones and cases in
 - 🧬 **auditd enrichment** — EXECVE stitched into full command lines, hex and `saddr` decoded.
 - 🛡️ **Sigma** — Linux and web-server rules with what matched, correlation, and the case's ATT&CK coverage.
 - 🪤 **GTFOBins** — binaries that actually ran, cross-referenced with the catalogue and their privilege context.
-- 🌐 **Network and IOCs** — who talked to whom, indicators discovered in the data, and a sweep for the ones you paste; GeoIP / ASN for public IPs.
+- 🌐 **Network and IOCs** — who talked to whom, indicators discovered in the data, and a sweep for the ones you paste; GeoIP / ASN and Tor exit tags for public IPs.
 - 📌 **Triage and report** — mark events, then export a self-contained HTML case report.
 - 🤖 **AI and MCP** — ask about the case through your AI provider, a local model or an MCP client, read-only.
 
@@ -56,7 +56,7 @@ sudo escalation — that lights up the example Sigma rules in `reglas_sigma/` an
 
 ## 📝 Principles
 
-- **Local and offline** — no cloud and no outbound calls, except the GTFOBins catalogue (downloaded on the first start, then offline), the optional GeoIP download and the AI endpoint you configure.
+- **Local and offline** — no cloud and no outbound calls, except the GTFOBins catalogue (downloaded on the first start, then offline), the GeoIP and Tor exit list downloads and the AI endpoint you configure.
 - **Your data stays yours** in `casos/`, `geoip_data/` and `gtfobins_data/`, git-ignored and kept across updates.
 - **No login** — the web UI has no authentication; keep it on a trusted network or use `--host 127.0.0.1`.
 - The Python package is named `loganalyzer`; the app is **Longanizer**.

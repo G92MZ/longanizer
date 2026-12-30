@@ -21,6 +21,8 @@ import time
 import urllib.request
 from typing import Any, Optional
 
+from . import tor as tor_mod
+
 try:
     import maxminddb
     MMDB_OK = True
@@ -75,12 +77,15 @@ def _reader(path: str):
 
 
 def lookup(ip: str) -> dict[str, Any]:
-    """{ip, private, country, country_code, asn, org}. País/ASN solo si hay base."""
+    """{ip, private, country, country_code, asn, org, tor}. País/ASN solo si hay
+    base; tor solo si la IP está en la lista de nodos de salida (ver tor.py)."""
     priv = is_private(ip)
     out: dict[str, Any] = {"ip": ip, "private": priv, "country": None,
-                           "country_code": None, "asn": None, "org": None}
+                           "country_code": None, "asn": None, "org": None,
+                           "tor": None}
     if priv or priv is None:
         return out
+    out["tor"] = tor_mod.lookup(ip)
     rc = _reader(COUNTRY_MMDB)
     if rc is not None:
         try:
@@ -153,7 +158,22 @@ def status() -> dict:
             return None
         return time.strftime("%Y-%m-%d", time.gmtime(os.path.getmtime(p)))
     return {"maxminddb": MMDB_OK,
-            "country": info(COUNTRY_MMDB), "asn": info(ASN_MMDB)}
+            "country": info(COUNTRY_MMDB), "asn": info(ASN_MMDB),
+            "tor": tor_mod.status()}
+
+
+def refresh_all() -> dict:
+    """Bases GeoIP y lista de Tor, por separado: si falla una, la otra se
+    actualiza igual (el fallo va en `errors`). Solo lanza si fallan las dos."""
+    errors = []
+    for name, fn in (("GeoIP (DB-IP Lite)", refresh), ("Tor exit list", tor_mod.refresh)):
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{name}: {str(e)[:200]}")
+    if len(errors) == 2:
+        raise RuntimeError("; ".join(errors))
+    return {**status(), "errors": errors}
 
 
 # ---------------------------------------------------------------------------

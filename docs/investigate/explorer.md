@@ -90,6 +90,9 @@ appear tagged *extra* and start hidden. Sort by clicking a header (the server so
 Two GeoIP columns, **ASN** and **Org/ISP**, are filled from the first IP of each row once the ASN
 database is downloaded (see [Overview](overview.md)). They only fill for public IPs.
 
+A third one, **Tor**, shows when the row's IP is in the
+[Tor exit list](overview.md#tor-exit-nodes), with the dates it was seen there.
+
 Only visible columns are rendered and long cells are truncated (the full value is on hover), so
 the table stays fast with many events. **↧ CSV** exports the loaded rows.
 
