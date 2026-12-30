@@ -50,11 +50,21 @@ _PRIVATE_NETS = [ipaddress.ip_network(x) for x in (
 )]
 
 
+def plain_ip(ip: str) -> str:
+    """'::ffff:10.0.0.5' (IPv4 escrita como IPv6, típica de Windows y de
+    servicios que escuchan en IPv6) → '10.0.0.5'. El resto, tal cual."""
+    try:
+        m = getattr(ipaddress.ip_address(ip), "ipv4_mapped", None)
+    except ValueError:
+        return ip
+    return str(m) if m else ip
+
+
 def is_private(ip: str) -> Optional[bool]:
     """True si la IP es de red interna (RFC1918/loopback/link-local/ULA).
     Las de documentación (TEST-NET) se consideran externas a efectos de análisis."""
     try:
-        a = ipaddress.ip_address(ip)
+        a = ipaddress.ip_address(plain_ip(ip))
     except ValueError:
         return None
     return any(a in n for n in _PRIVATE_NETS)
@@ -89,7 +99,7 @@ def lookup(ip: str) -> dict[str, Any]:
     rc = _reader(COUNTRY_MMDB)
     if rc is not None:
         try:
-            rec = rc.get(ip) or {}
+            rec = rc.get(plain_ip(ip)) or {}
             c = rec.get("country") or {}
             out["country_code"] = c.get("iso_code")
             out["country"] = (c.get("names") or {}).get("en")
@@ -98,7 +108,7 @@ def lookup(ip: str) -> dict[str, Any]:
     ra = _reader(ASN_MMDB)
     if ra is not None:
         try:
-            rec = ra.get(ip) or {}
+            rec = ra.get(plain_ip(ip)) or {}
             out["asn"] = rec.get("autonomous_system_number")
             out["org"] = rec.get("autonomous_system_organization")
         except Exception:  # noqa: BLE001

@@ -35,6 +35,14 @@ def _register_udfs(con) -> None:
         pass
 
 
+def _ip_sql(col: str) -> str:
+    """SQL: la IP de `col`, con las IPv4 escritas como IPv6 (::ffff:10.0.0.5) en
+    su forma IPv4, para que un mismo equipo cuente una sola vez. Solo para
+    agrupar y comparar: el valor del evento no se toca."""
+    return (f"regexp_replace({col}, "
+            r"'^(::|(0{1,4}:){5})ffff:(\d+\.\d+\.\d+\.\d+)$', '\3', 'i')")
+
+
 class EventStore:
     """Envuelve una conexión DuckDB con la tabla `events`.
 
@@ -693,7 +701,7 @@ class EventStore:
             tmin, tmax = self._con.execute(
                 "SELECT min(ts), max(ts) FROM events WHERE ts IS NOT NULL").fetchone()
             n_ip = self._con.execute(
-                "SELECT count(DISTINCT src_ip) FROM events WHERE src_ip IS NOT NULL").fetchone()[0]
+                f"SELECT count(DISTINCT {_ip_sql('src_ip')}) FROM events WHERE src_ip IS NOT NULL").fetchone()[0]
             n_user = self._con.execute(
                 'SELECT count(DISTINCT "user") FROM events WHERE "user" IS NOT NULL').fetchone()[0]
             n_file = self._con.execute(
@@ -703,7 +711,7 @@ class EventStore:
             sev = self._con.execute(
                 "SELECT coalesce(severity,'—') s, count(*) n FROM events "
                 "GROUP BY s ORDER BY n DESC").fetchall()
-            top_ip = self._con.execute(q_top.format(c="src_ip"), [top_n]).fetchall()
+            top_ip = self._con.execute(q_top.format(c=_ip_sql("src_ip")), [top_n]).fetchall()
             top_user = self._con.execute(q_top.format(c='"user"'), [top_n]).fetchall()
             top_prog = self._con.execute(q_top.format(c="program"), [top_n]).fetchall()
             top_bin = self._con.execute(
@@ -827,27 +835,30 @@ class EventStore:
     def ip_detail(self, ip: str, samples: int = 8) -> dict[str, Any]:
         """Resumen de una IP: totales, primera/última vez, desglose por origen,
         fallos de auth y eventos de muestra (con su id para ir al contexto)."""
+        from .geoip import plain_ip
+        w = f"{_ip_sql('src_ip')} = ?"
+        key = plain_ip(ip)
         with self._lock:
             total = self._con.execute(
-                "SELECT count(*) FROM events WHERE src_ip = ?", [ip]).fetchone()[0]
+                f"SELECT count(*) FROM events WHERE {w}", [key]).fetchone()[0]
             tmin, tmax = self._con.execute(
-                "SELECT min(ts), max(ts) FROM events WHERE src_ip = ? "
-                "AND ts IS NOT NULL", [ip]).fetchone()
+                f"SELECT min(ts), max(ts) FROM events WHERE {w} "
+                "AND ts IS NOT NULL", [key]).fetchone()
             by_source = self._con.execute(
-                "SELECT source, count(*) n FROM events WHERE src_ip = ? "
-                "GROUP BY source ORDER BY n DESC", [ip]).fetchall()
+                f"SELECT source, count(*) n FROM events WHERE {w} "
+                "GROUP BY source ORDER BY n DESC", [key]).fetchall()
             fails = self._con.execute(
-                "SELECT count(*) FROM events WHERE src_ip = ? AND severity = 'fail'",
-                [ip]).fetchone()[0]
+                f"SELECT count(*) FROM events WHERE {w} AND severity = 'fail'",
+                [key]).fetchone()[0]
             users = self._con.execute(
-                'SELECT "user", count(*) n FROM events WHERE src_ip = ? '
+                f'SELECT "user", count(*) n FROM events WHERE {w} '
                 'AND "user" IS NOT NULL GROUP BY "user" ORDER BY n DESC LIMIT 8',
-                [ip]).fetchall()
+                [key]).fetchall()
             rows = self._con.execute(
                 'SELECT id, ts, source, "user", '
                 "coalesce(message, raw, exe) AS detalle "
-                "FROM events WHERE src_ip = ? ORDER BY ts NULLS LAST, id LIMIT ?",
-                [ip, samples]).fetchall()
+                f"FROM events WHERE {w} ORDER BY ts NULLS LAST, id LIMIT ?",
+                [key, samples]).fetchall()
         return {
             "ip": ip, "total": total,
             "ts_min": _jsonable(tmin), "ts_max": _jsonable(tmax),
@@ -862,9 +873,9 @@ class EventStore:
         """(src_ip, nº eventos) para TODAS las IPs (para agrupar por ISP/país)."""
         with self._lock:
             return self._con.execute(
-                "SELECT src_ip, count(*) n FROM events "
+                f"SELECT {_ip_sql('src_ip')} ip, count(*) n FROM events "
                 "WHERE src_ip IS NOT NULL AND src_ip<>'' "
-                "GROUP BY src_ip").fetchall()
+                "GROUP BY 1").fetchall()
 
     def network(self, limit: int = 3000, ip=None, port=None,
                 source=None, event=None) -> list[dict]:

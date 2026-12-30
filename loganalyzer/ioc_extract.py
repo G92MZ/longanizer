@@ -97,6 +97,7 @@ def ip_class(ip: str) -> str:
         a = ipaddress.ip_address(ip)
     except ValueError:
         return ""
+    a = getattr(a, "ipv4_mapped", None) or a   # ::ffff:10.0.0.5 → 10.0.0.5
     if a.is_loopback:
         return "loopback"
     if any(a in n for n in _DOC_NETS):
