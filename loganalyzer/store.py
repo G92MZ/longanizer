@@ -5,10 +5,12 @@ import ipaddress
 import re
 import datetime as _dt
 import threading
+from collections import Counter
 from typing import Any, Optional
 
 import duckdb
 
+from .geoip import ip_forms, plain_ip
 from .query import compile_query, like_escape, norm_field
 from .schema import COLUMNS, COLUMN_NAMES
 
@@ -35,12 +37,22 @@ def _register_udfs(con) -> None:
         pass
 
 
-def _ip_sql(col: str) -> str:
-    """SQL: la IP de `col`, con las IPv4 escritas como IPv6 (::ffff:10.0.0.5) en
-    su forma IPv4, para que un mismo equipo cuente una sola vez. Solo para
-    agrupar y comparar: el valor del evento no se toca."""
-    return (f"regexp_replace({col}, "
-            r"'^(::|(0{1,4}:){5})ffff:(\d+\.\d+\.\d+\.\d+)$', '\3', 'i')")
+def _merge_ips(rows) -> list[tuple]:
+    """[(ip, n)] sumando las distintas formas de escribir la misma IP, de más a
+    menos. Solo para agrupar: el valor del evento no se toca."""
+    c: Counter = Counter()
+    for ip, n in rows:
+        c[plain_ip(ip)] += int(n)
+    return sorted(c.items(), key=lambda x: (-x[1], x[0]))
+
+
+def _like_any(col: str, value: str) -> tuple[str, list[str]]:
+    """Condición SQL «col contiene value»; si value es una IPv6, en cualquiera
+    de sus formas."""
+    forms = [f.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+             for f in ip_forms(value)]
+    return ("(" + " OR ".join([f"{col} ILIKE ? ESCAPE '\\'"] * len(forms)) + ")",
+            [f"%{f}%" for f in forms])
 
 
 class EventStore:
@@ -427,6 +439,9 @@ class EventStore:
                f"FROM events ev WHERE {cond} "
                f"AND {expr} IS NOT NULL AND CAST({expr} AS VARCHAR) <> '' "
                f"GROUP BY v ORDER BY n DESC, v LIMIT ?")
+        is_ip = bool(re.search(r"\b(src|dst)_ip\b", expr))
+        if is_ip:                            # junta las formas de una misma IP
+            sql = sql.replace(" ORDER BY n DESC, v LIMIT ?", "")
         with self._lock:
             matched = self._con.execute(
                 f"SELECT count(*) FROM events ev WHERE {cond}", params).fetchone()[0]
@@ -434,7 +449,10 @@ class EventStore:
                 f"SELECT count(DISTINCT CAST({expr} AS VARCHAR)) FROM events ev "
                 f"WHERE {cond} AND {expr} IS NOT NULL AND CAST({expr} AS VARCHAR)<>''",
                 params).fetchone()[0]
-            rows = self._con.execute(sql, params + [int(limit)]).fetchall()
+            rows = self._con.execute(sql, params if is_ip else params + [int(limit)]).fetchall()
+        if is_ip:
+            rows = _merge_ips(rows)
+            distinct, rows = len(rows), rows[:int(limit)]
         return {"field": field, "matched": matched, "distinct": distinct,
                 "values": [{"value": r[0], "count": r[1]} for r in rows]}
 
@@ -700,8 +718,6 @@ class EventStore:
             total = self._con.execute("SELECT count(*) FROM events").fetchone()[0]
             tmin, tmax = self._con.execute(
                 "SELECT min(ts), max(ts) FROM events WHERE ts IS NOT NULL").fetchone()
-            n_ip = self._con.execute(
-                f"SELECT count(DISTINCT {_ip_sql('src_ip')}) FROM events WHERE src_ip IS NOT NULL").fetchone()[0]
             n_user = self._con.execute(
                 'SELECT count(DISTINCT "user") FROM events WHERE "user" IS NOT NULL').fetchone()[0]
             n_file = self._con.execute(
@@ -711,7 +727,9 @@ class EventStore:
             sev = self._con.execute(
                 "SELECT coalesce(severity,'—') s, count(*) n FROM events "
                 "GROUP BY s ORDER BY n DESC").fetchall()
-            top_ip = self._con.execute(q_top.format(c=_ip_sql("src_ip")), [top_n]).fetchall()
+            ip_all = _merge_ips(self._con.execute(
+                "SELECT src_ip, count(*) FROM events "
+                "WHERE src_ip IS NOT NULL AND src_ip<>'' GROUP BY 1").fetchall())
             top_user = self._con.execute(q_top.format(c='"user"'), [top_n]).fetchall()
             top_prog = self._con.execute(q_top.format(c="program"), [top_n]).fetchall()
             top_bin = self._con.execute(
@@ -725,11 +743,11 @@ class EventStore:
         return {
             "total": total,
             "ts_min": _jsonable(tmin), "ts_max": _jsonable(tmax),
-            "distinct": {"ip": n_ip, "user": n_user, "file": n_file,
+            "distinct": {"ip": len(ip_all), "user": n_user, "file": n_file,
                          "source": len(by_source)},
             "by_source": pairs(by_source),
             "severity": pairs(sev),
-            "top_ip": pairs(top_ip),
+            "top_ip": pairs(ip_all[:top_n]),
             "top_user": pairs(top_user),
             "top_program": pairs(top_prog),
             "top_bin": pairs(top_bin),
@@ -835,30 +853,29 @@ class EventStore:
     def ip_detail(self, ip: str, samples: int = 8) -> dict[str, Any]:
         """Resumen de una IP: totales, primera/última vez, desglose por origen,
         fallos de auth y eventos de muestra (con su id para ir al contexto)."""
-        from .geoip import plain_ip
-        w = f"{_ip_sql('src_ip')} = ?"
-        key = plain_ip(ip)
+        forms = ip_forms(plain_ip(ip), exact=True)
+        w = f"lower(split_part(src_ip, '%', 1)) IN ({', '.join('?' * len(forms))})"
         with self._lock:
             total = self._con.execute(
-                f"SELECT count(*) FROM events WHERE {w}", [key]).fetchone()[0]
+                f"SELECT count(*) FROM events WHERE {w}", forms).fetchone()[0]
             tmin, tmax = self._con.execute(
                 f"SELECT min(ts), max(ts) FROM events WHERE {w} "
-                "AND ts IS NOT NULL", [key]).fetchone()
+                "AND ts IS NOT NULL", forms).fetchone()
             by_source = self._con.execute(
                 f"SELECT source, count(*) n FROM events WHERE {w} "
-                "GROUP BY source ORDER BY n DESC", [key]).fetchall()
+                "GROUP BY source ORDER BY n DESC", forms).fetchall()
             fails = self._con.execute(
                 f"SELECT count(*) FROM events WHERE {w} AND severity = 'fail'",
-                [key]).fetchone()[0]
+                forms).fetchone()[0]
             users = self._con.execute(
                 f'SELECT "user", count(*) n FROM events WHERE {w} '
                 'AND "user" IS NOT NULL GROUP BY "user" ORDER BY n DESC LIMIT 8',
-                [key]).fetchall()
+                forms).fetchall()
             rows = self._con.execute(
                 'SELECT id, ts, source, "user", '
                 "coalesce(message, raw, exe) AS detalle "
                 f"FROM events WHERE {w} ORDER BY ts NULLS LAST, id LIMIT ?",
-                [key, samples]).fetchall()
+                [*forms, samples]).fetchall()
         return {
             "ip": ip, "total": total,
             "ts_min": _jsonable(tmin), "ts_max": _jsonable(tmax),
@@ -872,10 +889,9 @@ class EventStore:
     def ip_counts(self) -> list[tuple]:
         """(src_ip, nº eventos) para TODAS las IPs (para agrupar por ISP/país)."""
         with self._lock:
-            return self._con.execute(
-                f"SELECT {_ip_sql('src_ip')} ip, count(*) n FROM events "
-                "WHERE src_ip IS NOT NULL AND src_ip<>'' "
-                "GROUP BY 1").fetchall()
+            return _merge_ips(self._con.execute(
+                "SELECT src_ip, count(*) FROM events "
+                "WHERE src_ip IS NOT NULL AND src_ip<>'' GROUP BY 1").fetchall())
 
     def network(self, limit: int = 3000, ip=None, port=None,
                 source=None, event=None) -> list[dict]:
@@ -892,8 +908,9 @@ class EventStore:
         conds: list[str] = []
         params: list[Any] = []
         if ip and str(ip).strip():
-            conds.append("(src_ip ILIKE ? OR message ILIKE ?)")
-            p = f"%{str(ip).strip()}%"; params += [p, p]
+            parts = [_like_any(c, str(ip).strip()) for c in ("src_ip", "message")]
+            conds.append("(" + " OR ".join(c for c, _ in parts) + ")")
+            params += [x for _, ps in parts for x in ps]
         if port and str(port).strip():
             conds.append("(CAST(src_port AS VARCHAR)=? OR message ILIKE ?)")
             params += [str(port).strip(), f"%{str(port).strip()}%"]
@@ -944,21 +961,19 @@ class EventStore:
                 io = (raw_ioc or "").strip()
                 if not io:
                     continue
-                esc = (io.replace("\\", "\\\\").replace("%", "\\%")
-                         .replace("_", "\\_"))
-                like = f"%{esc}%"
+                cond, likes = _like_any(self._IOC_TEXT, io)
                 total = self._con.execute(
                     f"SELECT count(*) FROM events "
-                    f"WHERE {self._IOC_TEXT} ILIKE ? ESCAPE '\\'",
-                    [like]).fetchone()[0]
+                    f"WHERE {cond}",
+                    likes).fetchone()[0]
                 rows = []
                 if total:
                     rows = self._con.execute(
                         "SELECT id, ts, source, program, host, \"user\", "
                         "coalesce(exe, path, message, '') AS detail "
-                        f"FROM events WHERE {self._IOC_TEXT} ILIKE ? ESCAPE '\\' "
+                        f"FROM events WHERE {cond} "
                         "ORDER BY ts NULLS LAST, id LIMIT ?",
-                        [like, per]).fetchall()
+                        [*likes, per]).fetchall()
                 out.append({"ioc": io, "count": total,
                             "hits": [{"id": r[0], "ts": _jsonable(r[1]),
                                       "source": r[2], "program": r[3], "host": r[4],

@@ -434,14 +434,11 @@ def rawevent_ep(id: int):
     return STORE.raw_event(id)
 
 
-_IOC_IPRE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
-
-
 def _ioc_geo(results: list) -> list:
     """Añade asn/org/private a los IOC que son una IP (vía GeoIP)."""
     for r in results:
         ioc = str(r.get("ioc", "")).strip()
-        if _IOC_IPRE.match(ioc):
+        if geo_mod.is_private(ioc) is not None:   # es una IP (v4 o v6)
             try:
                 g = geo_mod.lookup(ioc)
                 r["private"] = g.get("private")

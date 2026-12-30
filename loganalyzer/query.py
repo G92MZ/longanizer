@@ -22,11 +22,16 @@ Dos operadores de campo, fáciles de recordar:
   NOT a  ·  -a            negación
   ( ... )                 agrupar
   campo==valor            sinónimo de '=' (compatibilidad)
+
+Una IP se encuentra esté como esté escrita: ::1 = 0:0:0:0:0:0:0:1, y
+src_ip=10.0.0.5 incluye ::ffff:10.0.0.5.
 """
 from __future__ import annotations
 
 import re
 from typing import Any, Callable, Optional
+
+from .geoip import ip_forms
 
 KW_AND = {"and", "&&"}
 KW_OR = {"or", "||"}
@@ -291,9 +296,14 @@ class Compiler:
         core = s.strip("*")
         if core and ("*" in core or "?" in core):
             return f"{self.text_expr} ILIKE ? ESCAPE '\\'", ["%" + _glob_to_like(core) + "%"]
-        return f"{self.text_expr} ILIKE ? ESCAPE '\\'", [f"%{like_escape(core or s)}%"]
+        # una IPv6 se busca en todas sus formas (::1 = 0:0:0:0:0:0:0:1)
+        forms = ip_forms(core or s)
+        frag = " OR ".join([f"{self.text_expr} ILIKE ? ESCAPE '\\'"] * len(forms))
+        return (f"({frag})" if len(forms) > 1 else frag), [f"%{like_escape(f)}%" for f in forms]
 
     def _term(self, s: str):
+        if len(ip_forms(s)) > 1:             # fe80:0:0:… es una IP, no un campo
+            return self._free_text(s)
         m = _ATOM_RE.match(s)
         if not m:
             return self._free_text(s)
@@ -368,6 +378,11 @@ class Compiler:
         if kind == "ts":                     # fecha: prefijo (ts:2026-10-01 = ese día)
             return f"{sval} LIKE ? ESCAPE '\\'", [like_escape(val.replace("T", " ")) + "%"]
 
+        if re.fullmatch(r"(\w+\.)?\"?(src|dst)_ip\"?", expr):   # la misma IP, escrita como esté en el log
+            vals = [f for v in vals for f in ip_forms(v, exact=literal)]
+            if literal:
+                sval = f"split_part({sval}, '%', 1)"      # sin la interfaz (fe80::1%4)
+                vals = [v.split('%', 1)[0] for v in vals]
         frags, params = [], []
         for v in vals:
             if ("*" in v or "?" in v) and not literal:
