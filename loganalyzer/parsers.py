@@ -89,13 +89,13 @@ class YearResolver:
 # Detección de eventos concretos dentro de auth.log / secure
 # ---------------------------------------------------------------------------
 _RE_SSH_ACCEPTED = re.compile(
-    r"Accepted (?P<method>\w+) for (?P<user>\S+) from (?P<ip>[\da-fA-F:.]+) port (?P<port>\d+)"
+    r"Accepted (?P<method>\w+) for (?P<user>\S+) from (?P<ip>[\da-fA-F:.]+(?:%[\w.\-]+)?) port (?P<port>\d+)"
 )
 _RE_SSH_FAILED = re.compile(
-    r"Failed (?P<method>\w+) for (?:invalid user )?(?P<user>\S+) from (?P<ip>[\da-fA-F:.]+) port (?P<port>\d+)"
+    r"Failed (?P<method>\w+) for (?:invalid user )?(?P<user>\S+) from (?P<ip>[\da-fA-F:.]+(?:%[\w.\-]+)?) port (?P<port>\d+)"
 )
 _RE_SSH_INVALID = re.compile(
-    r"Invalid user (?P<user>\S+) from (?P<ip>[\da-fA-F:.]+)(?: port (?P<port>\d+))?"
+    r"Invalid user (?P<user>\S+) from (?P<ip>[\da-fA-F:.]+(?:%[\w.\-]+)?)(?: port (?P<port>\d+))?"
 )
 _RE_SUDO = re.compile(
     r"\s*(?P<user>\S+)\s*:.*?USER=(?P<target>\S+)\s*;\s*COMMAND=(?P<cmd>.*)$"
@@ -532,7 +532,7 @@ _APACHE_ERR_RE = re.compile(
     r"(?:\[client (?P<client>[^\]]+)\] )?"
     r"(?P<msg>.*)$"
 )
-_NGINX_CLIENT_RE = re.compile(r"client:\s*(?P<ip>[\da-fA-F:.]+)")
+_NGINX_CLIENT_RE = re.compile(r"client:\s*(?P<ip>[\da-fA-F:.]+(?:%[\w.\-]+)?)")
 _NGINX_REQ_RE = re.compile(r'request:\s*"(?P<method>\S+) (?P<path>\S+)[^"]*"')
 
 
