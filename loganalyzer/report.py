@@ -119,7 +119,7 @@ def _gtfo_section(gtfo: Optional[dict]) -> str:
     return f'<details open><summary>{head}</summary>{"".join(body)}</details>'
 
 
-def _ip_section(top_ip: list[dict]) -> str:
+def _ip_section(top_ip: list[dict], title: str = "Top source IPs") -> str:
     if not top_ip:
         return ""
     rows = []
@@ -131,11 +131,15 @@ def _ip_section(top_ip: list[dict]) -> str:
                              [x.get("country"), f"AS{x['asn']}" if x.get("asn") else None,
                               x.get("org")] if v)
             loc = f'<span class="tag ext">external</span> {_e(geo)}'
+            t = x.get("tor")
+            if t:
+                loc += (f' <span class="tag tor">Tor exit</span> <span class="muted">in lists '
+                        f'{_e(t["first_seen"])} → {_e(t["last_seen"])}</span>')
         else:
             loc = ""
         rows.append(f'<tr><td class="mono">{_e(x.get("k"))}</td>'
                     f'<td class="mono">{x.get("n")}</td><td>{loc}</td></tr>')
-    return (f'<details open><summary>Top source IPs</summary><div class="tblwrap">'
+    return (f'<details open><summary>{_e(title)}</summary><div class="tblwrap">'
             f'<table><thead><tr><th>IP</th><th>events</th><th>location</th></tr></thead>'
             f'<tbody>{"".join(rows)}</tbody></table></div></details>')
 
@@ -203,7 +207,7 @@ font-family:var(--mono);font-size:12px;white-space:pre-wrap;overflow:auto;margin
 .ctx{font-family:var(--mono);font-size:9px;border:1px solid var(--border);border-radius:4px;padding:0 5px;color:var(--muted)}
 .subh{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);margin:10px 0 2px}
 .tag{font-family:var(--mono);font-size:10px;border:1px solid var(--border);border-radius:4px;padding:1px 6px}
-.tag.int{color:#56d364;border-color:#3fb950}.tag.ext{border-color:#f85149}
+.tag.tor{color:#d2a8ff;border-color:#a371f7}.tag.int{color:#56d364;border-color:#3fb950}.tag.ext{border-color:#f85149}
 .mk{display:flex;gap:12px;align-items:flex-start;border-bottom:1px solid var(--border);padding:9px 0}
 .badge{font-family:var(--mono);font-size:10px;font-weight:700;padding:2px 8px;border-radius:4px;border:1px solid var(--border);white-space:nowrap}
 .badge-pendiente{color:#e3b341;border-color:#e3b341}.badge-TP{color:#ff7b72;border-color:#f85149}
@@ -251,6 +255,7 @@ def build(meta: dict, dashboard: dict, sigma: Optional[dict],
 {_sigma_section(sigma)}
 {_gtfo_section(gtfo)}
 {_ip_section(dashboard.get('top_ip', []))}
+{_ip_section(dashboard.get('tor_ips', []), 'Tor exit nodes')}
 {_marks_section(marks)}
 </main>
 <footer><svg viewBox="0 0 24 24" width="1.2em" height="1.2em" style="vertical-align:-.26em" aria-label="chorizo"><path d="M18.7 5.8 L20.9 3.9 M18.7 5.8 L20.3 7.9" fill="none" stroke="#141414" stroke-width="1.6" stroke-linecap="round"/><path d="M6.2 18.4 C10 21.2 17.4 19.6 18.6 6.6" fill="none" stroke="#141414" stroke-width="7.8" stroke-linecap="round"/><path d="M6.2 18.4 C10 21.2 17.4 19.6 18.6 6.6" fill="none" stroke="#e0485a" stroke-width="5.6" stroke-linecap="round"/><path d="M7.4 16.8 C10 18.6 15.4 17.6 16.8 8" fill="none" stroke="#f58a95" stroke-width="1.6" stroke-linecap="round" opacity=".85"/><path d="M10.6 19.9 l1.3 -2.4" stroke="#141414" stroke-width="1.6" stroke-linecap="round"/><path d="M14.8 19.2 l1.2 -2.3" stroke="#141414" stroke-width="1.6" stroke-linecap="round"/><path d="M3.7 20.2 L6.4 18.2 L5.9 21.2 Z" fill="#e0485a" stroke="#141414" stroke-width="1.1" stroke-linejoin="round"/></svg> Longanizer · report made by <b>gmzpt</b><br>

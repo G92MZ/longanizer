@@ -1032,6 +1032,7 @@ class EventStore:
                         it["asn"] = (f"AS{g['asn']}" if g.get("asn") else None)
                         it["org"] = g.get("org")
                         it["country"] = g.get("country_code")
+                        it["tor"] = g.get("tor")
                 out_items.append(it)
             groups.append({"type": typ, "label": X.IOC_LABEL.get(typ, typ),
                            "total": len(items), "items": out_items})

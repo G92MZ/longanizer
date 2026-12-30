@@ -23,5 +23,7 @@ Optional packages are installed by you with `pip`, not shipped in the repository
   `gtfobins_data/` (git-ignored), and **Update catalog** refreshes it.
 - **GeoIP** — IP geolocation by [DB-IP](https://db-ip.com) (DB-IP Lite, CC BY 4.0), downloaded
   on demand into `geoip_data/`.
+- **Tor exit list** — published by the [Tor Project](https://check.torproject.org/torbulkexitlist),
+  downloaded into `geoip_data/`, not shipped.
 - **Sample incident** — `sample_logs/` is synthetic, with documentation IP ranges.
 - **Sigma rules** — the six examples in `reglas_sigma/` are part of the project; add your own.
