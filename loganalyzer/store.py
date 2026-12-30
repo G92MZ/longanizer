@@ -22,7 +22,11 @@ def _ip_in_cidr(ip: str, cidr: str) -> bool:
     try:
         net = ipaddress.ip_network(cidr, strict=False)
         addr = ipaddress.ip_address(ip.strip())
-        return addr.version == net.version and addr in net
+        if addr.version == net.version and addr in net:
+            return True
+        # IPv4 escrita como IPv6 (::ffff:10.0.0.5) frente a un rango IPv4
+        mapped = getattr(addr, "ipv4_mapped", None)
+        return bool(mapped and net.version == 4 and mapped in net)
     except (ValueError, AttributeError):
         return False
 
