@@ -96,3 +96,9 @@ over the raw line (`^` and `$` anchor to the line).
 - **⊕ / ⊖** on any cell, or **Ctrl/⌘-click** (with **Shift** to exclude), adds `field=value`
   (or `-field=value`) to the query.
 - A **facet** value adds `field=value` too.
+
+## IP addresses
+
+**An IP is found however the log writes it**: `::1` also finds `0:0:0:0:0:0:0:1`, and `src_ip=10.0.0.5` also finds `::ffff:10.0.0.5`. The event itself is shown as it is in the log.
+
+The Overview, the facets and the IOC sweep group and search the same way. SQL works on the raw value.

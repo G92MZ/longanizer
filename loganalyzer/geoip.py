@@ -51,13 +51,34 @@ _PRIVATE_NETS = [ipaddress.ip_network(x) for x in (
 
 
 def plain_ip(ip: str) -> str:
-    """'::ffff:10.0.0.5' (IPv4 escrita como IPv6, típica de Windows y de
-    servicios que escuchan en IPv6) → '10.0.0.5'. El resto, tal cual."""
+    """La IP en su forma única, para agrupar y comparar: IPv6 abreviada y en
+    minúsculas ('0:0:0:0:0:0:0:1' → '::1'), sin '%interfaz', y las IPv4 escritas
+    como IPv6 en IPv4 ('::ffff:10.0.0.5' → '10.0.0.5'). Lo que no es una IP, tal
+    cual."""
     try:
-        m = getattr(ipaddress.ip_address(ip), "ipv4_mapped", None)
+        a = ipaddress.ip_address(str(ip).split("%", 1)[0])
     except ValueError:
         return ip
-    return str(m) if m else ip
+    return str(getattr(a, "ipv4_mapped", None) or a)
+
+
+def ip_forms(text: str, exact: bool = False) -> list[str]:
+    """Las formas en que puede estar escrita una IP en un log, para buscarlas
+    todas: '::1' → ['::1', '0:0:0:0:0:0:0:1', '0000:…:0001']. Si no es una IP,
+    solo el propio texto. exact: para comparar el campo entero; una IPv4 incluye
+    entonces sus formas ::ffff: (al buscar texto ya la contienen)."""
+    try:
+        a = ipaddress.ip_address(text.split("%", 1)[0])
+    except ValueError:
+        return [text]
+    v4 = a if a.version == 4 else a.ipv4_mapped
+    if v4:
+        mapped = [f"::ffff:{v4}", f"0:0:0:0:0:ffff:{v4}"]
+        forms = [text, str(v4), *mapped] if exact else ([text] if a.version == 4 else [text, *mapped])
+    else:
+        full = a.exploded
+        forms = [text, a.compressed, ":".join(f"{int(g, 16):x}" for g in full.split(":")), full]
+    return list(dict.fromkeys(f.lower() for f in forms))
 
 
 def is_private(ip: str) -> Optional[bool]:
